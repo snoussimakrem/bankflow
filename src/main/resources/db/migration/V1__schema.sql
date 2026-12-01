@@ -1,0 +1,11 @@
+CREATE TABLE app_users (id BIGSERIAL PRIMARY KEY,full_name VARCHAR(255) NOT NULL,email VARCHAR(255) NOT NULL UNIQUE,password_hash VARCHAR(255) NOT NULL,role VARCHAR(30) NOT NULL,enabled BOOLEAN NOT NULL);
+CREATE TABLE accounts (id BIGSERIAL PRIMARY KEY,account_number VARCHAR(255) NOT NULL UNIQUE,owner_id BIGINT NOT NULL REFERENCES app_users(id),balance NUMERIC(19,2) NOT NULL DEFAULT 0,currency VARCHAR(255) NOT NULL,status VARCHAR(30) NOT NULL,withdrawal_limit NUMERIC(19,2) NOT NULL,transfer_limit NUMERIC(19,2) NOT NULL,version BIGINT NOT NULL DEFAULT 0,CONSTRAINT positive_balance CHECK (balance>=0));
+CREATE TABLE bank_operations (id BIGSERIAL PRIMARY KEY,reference VARCHAR(255) NOT NULL UNIQUE,type VARCHAR(30) NOT NULL,status VARCHAR(30) NOT NULL,amount NUMERIC(19,2) NOT NULL CHECK(amount>0),created_at TIMESTAMPTZ NOT NULL,source_id BIGINT REFERENCES accounts(id),destination_id BIGINT REFERENCES accounts(id));
+CREATE TABLE ledger_entries (id BIGSERIAL PRIMARY KEY,operation_id BIGINT NOT NULL REFERENCES bank_operations(id),account_id BIGINT NOT NULL REFERENCES accounts(id),direction VARCHAR(30) NOT NULL,amount NUMERIC(19,2) NOT NULL CHECK(amount>0));
+CREATE TABLE beneficiaries (id BIGSERIAL PRIMARY KEY,owner_id BIGINT NOT NULL REFERENCES app_users(id),target_id BIGINT NOT NULL REFERENCES accounts(id),nickname VARCHAR(255) NOT NULL,UNIQUE(owner_id,target_id));
+CREATE TABLE bank_notifications (id BIGSERIAL PRIMARY KEY,user_id BIGINT NOT NULL REFERENCES app_users(id),message VARCHAR(255) NOT NULL,is_read BOOLEAN NOT NULL DEFAULT FALSE,created_at TIMESTAMPTZ NOT NULL);
+CREATE TABLE audit_logs (id BIGSERIAL PRIMARY KEY,actor VARCHAR(255) NOT NULL,action VARCHAR(255) NOT NULL,detail VARCHAR(255) NOT NULL,created_at TIMESTAMPTZ NOT NULL);
+CREATE TABLE idempotency_records (id BIGSERIAL PRIMARY KEY,user_id BIGINT NOT NULL REFERENCES app_users(id),request_key VARCHAR(255) NOT NULL,request_hash VARCHAR(255) NOT NULL,operation_reference VARCHAR(255) NOT NULL,UNIQUE(user_id,request_key));
+CREATE INDEX idx_operations_source ON bank_operations(source_id,created_at DESC);
+CREATE INDEX idx_operations_destination ON bank_operations(destination_id,created_at DESC);
+CREATE INDEX idx_notifications_user ON bank_notifications(user_id,created_at DESC);

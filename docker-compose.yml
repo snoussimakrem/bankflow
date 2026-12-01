@@ -1,0 +1,29 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: bankflow
+      POSTGRES_USER: bankflow
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-bankflow_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - bankflow_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bankflow -d bankflow"]
+      interval: 5s
+      retries: 10
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/bankflow
+      DB_USER: bankflow
+      DB_PASSWORD: ${DB_PASSWORD:-bankflow_dev}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+    ports:
+      - "8080:8080"
+volumes:
+  bankflow_pg:

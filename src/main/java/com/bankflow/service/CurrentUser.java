@@ -1,0 +1,3 @@
+package com.bankflow.service;
+import com.bankflow.model.AppUser;import com.bankflow.repo.UserRepository;import com.bankflow.exception.ApiException;import org.springframework.security.core.context.SecurityContextHolder;import org.springframework.http.HttpStatus;import org.springframework.stereotype.Component;
+@Component public class CurrentUser {private final UserRepository users;public CurrentUser(UserRepository users){this.users=users;} public AppUser get(){var auth=SecurityContextHolder.getContext().getAuthentication();if(auth==null||!auth.isAuthenticated())throw new ApiException(HttpStatus.UNAUTHORIZED,"Authentication required");return users.findByEmail(auth.getName()).orElseThrow(()->new ApiException(HttpStatus.UNAUTHORIZED,"User not found"));}}
