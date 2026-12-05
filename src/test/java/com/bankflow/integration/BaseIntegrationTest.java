@@ -1,13 +1,6 @@
 package com.bankflow.integration;
 
-import com.bankflow.model.AppUser;
-import com.bankflow.model.Enums;
 import com.bankflow.repo.AccountRepository;
-import com.bankflow.repo.AuditRepository;
-import com.bankflow.repo.BeneficiaryRepository;
-import com.bankflow.repo.EntryRepository;
-import com.bankflow.repo.IdempotencyRepository;
-import com.bankflow.repo.NotificationRepository;
 import com.bankflow.repo.OperationRepository;
 import com.bankflow.repo.UserRepository;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -46,29 +39,9 @@ public abstract class BaseIntegrationTest {
     @Autowired
     protected OperationRepository operations;
 
-    @Autowired
-    protected EntryRepository entries;
-
-    @Autowired
-    protected IdempotencyRepository idempotency;
-
-    @Autowired
-    protected BeneficiaryRepository beneficiaries;
-
-    @Autowired
-    protected NotificationRepository notifications;
-
-    @Autowired
-    protected AuditRepository audits;
-
     @BeforeEach
     void cleanDatabase() {
-        entries.deleteAllInBatch();
-        idempotency.deleteAllInBatch();
         operations.deleteAllInBatch();
-        beneficiaries.deleteAllInBatch();
-        notifications.deleteAllInBatch();
-        audits.deleteAllInBatch();
         accounts.deleteAllInBatch();
         users.deleteAllInBatch();
     }
@@ -96,14 +69,6 @@ public abstract class BaseIntegrationTest {
 
         JsonNode body = json.readTree(result.getResponse().getContentAsString());
         return body.get("accessToken").asText();
-    }
-
-    protected String registerAdminAndLogin(String fullName, String email, String password) throws Exception {
-        String token = registerAndLogin(fullName, email, password);
-        AppUser u = users.findByEmail(email.toLowerCase()).orElseThrow();
-        u.role = Enums.Role.ADMIN;
-        users.save(u);
-        return token;
     }
 
     protected long createAccount(String token) throws Exception {

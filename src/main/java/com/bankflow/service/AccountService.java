@@ -1,13 +1,70 @@
 package com.bankflow.service;
-import com.bankflow.model.*;import com.bankflow.repo.*;import com.bankflow.dto.*;import com.bankflow.exception.ApiException;import org.springframework.stereotype.Service;import org.springframework.transaction.annotation.Transactional;import org.springframework.http.HttpStatus;import java.math.*;import java.util.*;
-@Service public class AccountService {
-private final AccountRepository accounts;private final CurrentUser current;private final AuditService audit;
-public AccountService(AccountRepository accounts,CurrentUser current,AuditService audit){this.accounts=accounts;this.current=current;this.audit=audit;}
-@Transactional public Views.AccountView create(){AppUser user=current.get();Account a=new Account();a.owner=user;a.accountNumber="BF"+UUID.randomUUID().toString().replace("-","").substring(0,18).toUpperCase();accounts.save(a);audit.log(user.email,"ACCOUNT_CREATED",a.accountNumber);return Views.AccountView.of(a);}
-@Transactional(readOnly=true) public List<Views.AccountView> mine(){return accounts.findByOwnerId(current.get().id).stream().map(Views.AccountView::of).toList();}
-@Transactional(readOnly=true) public Views.AccountView one(Long id){return Views.AccountView.of(owned(id));}
-public Account owned(Long id){AppUser user=current.get();Account a=accounts.findById(id).orElseThrow(()->new ApiException(HttpStatus.NOT_FOUND,"Account not found"));if(!a.owner.id.equals(user.id)&&user.role!=Enums.Role.ADMIN)throw new ApiException(HttpStatus.FORBIDDEN,"Account belongs to another user");return a;}
-@Transactional public Views.AccountView close(Long id){Account a=owned(id);if(a.balance.signum()!=0)throw new ApiException(HttpStatus.CONFLICT,"Balance must be zero");if(a.status!=Enums.AccountStatus.ACTIVE)throw new ApiException(HttpStatus.CONFLICT,"Account is not active");a.status=Enums.AccountStatus.CLOSED;audit.log(current.get().email,"ACCOUNT_CLOSED",a.accountNumber);return Views.AccountView.of(a);}
-@Transactional public Views.AccountView setLimits(Long id,Requests.Limits limits){Account a=owned(id);if(current.get().role!=Enums.Role.ADMIN)throw new ApiException(HttpStatus.FORBIDDEN,"Only admins may change limits");a.withdrawalLimit=limits.withdrawalLimit();a.transferLimit=limits.transferLimit();audit.log(current.get().email,"LIMITS_CHANGED",a.accountNumber);return Views.AccountView.of(a);}
-@Transactional public Views.AccountView setBlocked(Long id,boolean blocked,String reason){Account a=accounts.findById(id).orElseThrow(()->new ApiException(HttpStatus.NOT_FOUND,"Account not found"));if(a.status==Enums.AccountStatus.CLOSED)throw new ApiException(HttpStatus.CONFLICT,"Account closed");a.status=blocked?Enums.AccountStatus.BLOCKED:Enums.AccountStatus.ACTIVE;audit.log(current.get().email,blocked?"ACCOUNT_BLOCKED":"ACCOUNT_UNBLOCKED",a.accountNumber+" "+reason);return Views.AccountView.of(a);}
+
+import com.bankflow.dto.Views;
+import com.bankflow.exception.ApiException;
+import com.bankflow.model.Account;
+import com.bankflow.model.AppUser;
+import com.bankflow.model.Enums;
+import com.bankflow.repo.AccountRepository;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+import java.util.UUID;
+
+@Service
+public class AccountService {
+    private final AccountRepository accounts;
+    private final CurrentUser current;
+
+    public AccountService(AccountRepository accounts, CurrentUser current) {
+        this.accounts = accounts;
+        this.current = current;
+    }
+
+    @Transactional
+    public Views.AccountView create() {
+        AppUser user = current.get();
+        Account account = new Account();
+        account.owner = user;
+        account.accountNumber = "BF" + UUID.randomUUID().toString().replace("-", "").substring(0, 18).toUpperCase();
+        accounts.save(account);
+        return Views.AccountView.of(account);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Views.AccountView> mine() {
+        return accounts.findByOwnerId(current.get().id).stream()
+                .map(Views.AccountView::of)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Views.AccountView one(Long id) {
+        return Views.AccountView.of(owned(id));
+    }
+
+    public Account owned(Long id) {
+        AppUser user = current.get();
+        Account account = accounts.findById(id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Account not found"));
+        if (!account.owner.id.equals(user.id)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "Account belongs to another user");
+        }
+        return account;
+    }
+
+    @Transactional
+    public Views.AccountView close(Long id) {
+        Account account = owned(id);
+        if (account.balance.signum() != 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "Balance must be zero");
+        }
+        if (account.status != Enums.AccountStatus.ACTIVE) {
+            throw new ApiException(HttpStatus.CONFLICT, "Account is not active");
+        }
+        account.status = Enums.AccountStatus.CLOSED;
+        return Views.AccountView.of(account);
+    }
 }

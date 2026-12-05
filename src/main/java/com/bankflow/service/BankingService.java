@@ -1,23 +1,134 @@
 package com.bankflow.service;
-import com.bankflow.model.*;import com.bankflow.repo.*;import com.bankflow.dto.*;import com.bankflow.exception.ApiException;import org.springframework.stereotype.Service;import org.springframework.transaction.annotation.Transactional;import org.springframework.http.HttpStatus;import java.math.*;import java.time.*;import java.util.*;import java.security.*;import java.nio.charset.StandardCharsets;
-@Service public class BankingService {
-private final AccountRepository accounts;private final OperationRepository operations;private final EntryRepository entries;private final IdempotencyRepository keys;private final CurrentUser current;private final NotificationService notifications;private final AuditService audit;
-public BankingService(AccountRepository accounts,OperationRepository operations,EntryRepository entries,IdempotencyRepository keys,CurrentUser current,NotificationService notifications,AuditService audit){this.accounts=accounts;this.operations=operations;this.entries=entries;this.keys=keys;this.current=current;this.notifications=notifications;this.audit=audit;}
-private Account locked(Long id){return accounts.lockById(id).orElseThrow(()->new ApiException(HttpStatus.NOT_FOUND,"Account not found"));}
-private void authorized(Account a,AppUser u){if(!a.owner.id.equals(u.id)&&u.role!=Enums.Role.ADMIN)throw new ApiException(HttpStatus.FORBIDDEN,"Not your account");}
-private void active(Account a){if(a.status!=Enums.AccountStatus.ACTIVE)throw new ApiException(HttpStatus.CONFLICT,"Account not active");}
-private BigDecimal amount(BigDecimal x){if(x==null||x.signum()<=0||x.scale()>2||x.precision()>19)throw new ApiException(HttpStatus.BAD_REQUEST,"Invalid amount");return x.setScale(2);}
-private void entry(BankOperation op,Account a,Enums.EntryDirection dir,BigDecimal sum){LedgerEntry e=new LedgerEntry();e.operation=op;e.account=a;e.direction=dir;e.amount=sum;entries.save(e);}
-private BankOperation operation(Enums.OperationType type,BigDecimal amount,Account src,Account dst){BankOperation op=new BankOperation();op.reference="TX-"+UUID.randomUUID();op.type=type;op.amount=amount;op.source=src;op.destination=dst;return operations.save(op);}
-private BigDecimal daily(Account a,Enums.OperationType type){LocalDate day=LocalDate.now(ZoneId.of("Africa/Tunis"));Instant start=day.atStartOfDay(ZoneId.of("Africa/Tunis")).toInstant();Instant end=day.plusDays(1).atStartOfDay(ZoneId.of("Africa/Tunis")).toInstant();return operations.findBySourceIdOrDestinationIdOrderByCreatedAtDesc(a.id,a.id).stream().filter(o->o.source!=null&&o.source.id.equals(a.id)&&o.type==type&&!o.createdAt.isBefore(start)&&o.createdAt.isBefore(end)).map(o->o.amount).reduce(BigDecimal.ZERO,BigDecimal::add);}
-@Transactional public Views.OperationView deposit(Long id,BigDecimal requested){BigDecimal sum=amount(requested);AppUser u=current.get();Account a=locked(id);authorized(a,u);active(a);a.balance=a.balance.add(sum);BankOperation op=operation(Enums.OperationType.DEPOSIT,sum,null,a);entry(op,a,Enums.EntryDirection.CREDIT,sum);audit.log(u.email,"DEPOSIT",op.reference);notifications.schedule(a.owner.id,"Deposit completed: "+sum+" TND");return Views.OperationView.of(op);}
-@Transactional public Views.OperationView withdraw(Long id,BigDecimal requested){BigDecimal sum=amount(requested);AppUser u=current.get();Account a=locked(id);authorized(a,u);active(a);if(a.balance.compareTo(sum)<0)throw new ApiException(HttpStatus.CONFLICT,"Insufficient balance");if(daily(a,Enums.OperationType.WITHDRAWAL).add(sum).compareTo(a.withdrawalLimit)>0)throw new ApiException(HttpStatus.CONFLICT,"Daily withdrawal limit exceeded");a.balance=a.balance.subtract(sum);BankOperation op=operation(Enums.OperationType.WITHDRAWAL,sum,a,null);entry(op,a,Enums.EntryDirection.DEBIT,sum);audit.log(u.email,"WITHDRAWAL",op.reference);notifications.schedule(a.owner.id,"Withdrawal completed: "+sum+" TND");return Views.OperationView.of(op);}
-@Transactional public Views.OperationView transfer(Requests.Transfer input,String requestKey){AppUser u=current.get();BigDecimal sum=amount(input.amount());if(input.sourceId().equals(input.destinationId()))throw new ApiException(HttpStatus.BAD_REQUEST,"Source and destination must differ");if(requestKey==null||requestKey.isBlank()||requestKey.length()>128)throw new ApiException(HttpStatus.BAD_REQUEST,"Idempotency-Key header required (1-128 characters)");String hash=input.sourceId()+":"+input.destinationId()+":"+sum.toPlainString();var previous=keys.findByUserIdAndRequestKey(u.id,requestKey);if(previous.isPresent()){if(!previous.get().requestHash.equals(hash))throw new ApiException(HttpStatus.CONFLICT,"Idempotency key reused with different request");return Views.OperationView.of(operations.findByReference(previous.get().operationReference).orElseThrow());}
-// Lock in stable ID order to reduce deadlocks.
-Account first=locked(Math.min(input.sourceId(),input.destinationId()));Account second=locked(Math.max(input.sourceId(),input.destinationId()));Account src=first.id.equals(input.sourceId())?first:second;Account dst=first.id.equals(input.destinationId())?first:second;
-authorized(src,u);active(src);active(dst);if(src.balance.compareTo(sum)<0)throw new ApiException(HttpStatus.CONFLICT,"Insufficient balance");if(daily(src,Enums.OperationType.TRANSFER).add(sum).compareTo(src.transferLimit)>0)throw new ApiException(HttpStatus.CONFLICT,"Daily transfer limit exceeded");
-src.balance=src.balance.subtract(sum);dst.balance=dst.balance.add(sum);BankOperation op=operation(Enums.OperationType.TRANSFER,sum,src,dst);entry(op,src,Enums.EntryDirection.DEBIT,sum);entry(op,dst,Enums.EntryDirection.CREDIT,sum);IdempotencyRecord record=new IdempotencyRecord();record.user=u;record.requestKey=requestKey;record.requestHash=hash;record.operationReference=op.reference;keys.save(record);audit.log(u.email,"TRANSFER",op.reference);notifications.schedule(src.owner.id,"Transfer sent: "+sum+" TND");notifications.schedule(dst.owner.id,"Transfer received: "+sum+" TND");return Views.OperationView.of(op);}
-@Transactional(readOnly=true) public List<Views.OperationView> history(Long accountId){Account a=accounts.findById(accountId).orElseThrow(()->new ApiException(HttpStatus.NOT_FOUND,"Account not found"));authorized(a,current.get());return operations.findBySourceIdOrDestinationIdOrderByCreatedAtDesc(accountId,accountId).stream().map(Views.OperationView::of).toList();}
-@Transactional(readOnly=true) public Views.OperationView byReference(String reference){BankOperation op=operations.findByReference(reference).orElseThrow(()->new ApiException(HttpStatus.NOT_FOUND,"Transaction not found"));AppUser u=current.get();if((op.source==null||!op.source.owner.id.equals(u.id))&&(op.destination==null||!op.destination.owner.id.equals(u.id))&&u.role!=Enums.Role.ADMIN)throw new ApiException(HttpStatus.FORBIDDEN,"Forbidden");return Views.OperationView.of(op);}
-@Transactional(readOnly=true) public Map<String,Object> statistics(Long accountId){Account a=accounts.findById(accountId).orElseThrow(()->new ApiException(HttpStatus.NOT_FOUND,"Account not found"));authorized(a,current.get());var ops=operations.findBySourceIdOrDestinationIdOrderByCreatedAtDesc(accountId,accountId);BigDecimal incoming=ops.stream().filter(o->o.destination!=null&&o.destination.id.equals(accountId)).map(o->o.amount).reduce(BigDecimal.ZERO,BigDecimal::add);BigDecimal outgoing=ops.stream().filter(o->o.source!=null&&o.source.id.equals(accountId)).map(o->o.amount).reduce(BigDecimal.ZERO,BigDecimal::add);return Map.of("accountId",accountId,"balance",a.balance,"operationCount",ops.size(),"incoming",incoming,"outgoing",outgoing);}
+
+import com.bankflow.dto.Requests;
+import com.bankflow.dto.Views;
+import com.bankflow.exception.ApiException;
+import com.bankflow.model.Account;
+import com.bankflow.model.AppUser;
+import com.bankflow.model.BankOperation;
+import com.bankflow.model.Enums;
+import com.bankflow.repo.AccountRepository;
+import com.bankflow.repo.OperationRepository;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+public class BankingService {
+    private final AccountRepository accounts;
+    private final OperationRepository operations;
+    private final CurrentUser current;
+
+    public BankingService(AccountRepository accounts, OperationRepository operations, CurrentUser current) {
+        this.accounts = accounts;
+        this.operations = operations;
+        this.current = current;
+    }
+
+    private Account locked(Long id) {
+        return accounts.lockById(id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Account not found"));
+    }
+
+    private void authorized(Account account, AppUser user) {
+        if (!account.owner.id.equals(user.id)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "Not your account");
+        }
+    }
+
+    private void active(Account account) {
+        if (account.status != Enums.AccountStatus.ACTIVE) {
+            throw new ApiException(HttpStatus.CONFLICT, "Account not active");
+        }
+    }
+
+    private BigDecimal normalizeAmount(BigDecimal requested) {
+        if (requested == null || requested.signum() <= 0 || requested.scale() > 2 || requested.precision() > 19) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid amount");
+        }
+        return requested.setScale(2);
+    }
+
+    private BankOperation saveOperation(Enums.OperationType type, BigDecimal amount, Account src, Account dst) {
+        BankOperation op = new BankOperation();
+        op.reference = "TX-" + UUID.randomUUID();
+        op.type = type;
+        op.amount = amount;
+        op.source = src;
+        op.destination = dst;
+        return operations.save(op);
+    }
+
+    @Transactional
+    public Views.OperationView deposit(Long id, BigDecimal requested) {
+        BigDecimal sum = normalizeAmount(requested);
+        AppUser user = current.get();
+        Account account = locked(id);
+        authorized(account, user);
+        active(account);
+
+        account.balance = account.balance.add(sum);
+        BankOperation op = saveOperation(Enums.OperationType.DEPOSIT, sum, null, account);
+        return Views.OperationView.of(op);
+    }
+
+    @Transactional
+    public Views.OperationView withdraw(Long id, BigDecimal requested) {
+        BigDecimal sum = normalizeAmount(requested);
+        AppUser user = current.get();
+        Account account = locked(id);
+        authorized(account, user);
+        active(account);
+
+        if (account.balance.compareTo(sum) < 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "Insufficient balance");
+        }
+
+        account.balance = account.balance.subtract(sum);
+        BankOperation op = saveOperation(Enums.OperationType.WITHDRAWAL, sum, account, null);
+        return Views.OperationView.of(op);
+    }
+
+    @Transactional
+    public Views.OperationView transfer(Requests.Transfer input) {
+        AppUser user = current.get();
+        BigDecimal sum = normalizeAmount(input.amount());
+        if (input.sourceId().equals(input.destinationId())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Source and destination must differ");
+        }
+
+        // Lock in ascending ID order to avoid deadlocks.
+        Account first = locked(Math.min(input.sourceId(), input.destinationId()));
+        Account second = locked(Math.max(input.sourceId(), input.destinationId()));
+        Account src = first.id.equals(input.sourceId()) ? first : second;
+        Account dst = first.id.equals(input.destinationId()) ? first : second;
+
+        authorized(src, user);
+        active(src);
+        active(dst);
+
+        if (src.balance.compareTo(sum) < 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "Insufficient balance");
+        }
+
+        src.balance = src.balance.subtract(sum);
+        dst.balance = dst.balance.add(sum);
+        BankOperation op = saveOperation(Enums.OperationType.TRANSFER, sum, src, dst);
+        return Views.OperationView.of(op);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Views.OperationView> history(Long accountId) {
+        Account account = accounts.findById(accountId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Account not found"));
+        authorized(account, current.get());
+        return operations.findBySourceIdOrDestinationIdOrderByCreatedAtDesc(accountId, accountId)
+                .stream()
+                .map(Views.OperationView::of)
+                .toList();
+    }
 }

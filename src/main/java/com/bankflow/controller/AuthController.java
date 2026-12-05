@@ -1,11 +1,64 @@
 package com.bankflow.controller;
-import com.bankflow.dto.*;import com.bankflow.model.*;import com.bankflow.repo.*;import com.bankflow.security.JwtService;import com.bankflow.service.*;import com.bankflow.exception.ApiException;import jakarta.validation.Valid;import org.springframework.web.bind.annotation.*;import org.springframework.http.*;import org.springframework.security.crypto.password.PasswordEncoder;import org.springframework.transaction.annotation.Transactional;import java.util.*;
-@RestController @RequestMapping("/api") public class AuthController {
-private final UserRepository users;private final PasswordEncoder encoder;private final JwtService jwt;private final CurrentUser current;private final AuditService audit;
-public AuthController(UserRepository users,PasswordEncoder encoder,JwtService jwt,CurrentUser current,AuditService audit){this.users=users;this.encoder=encoder;this.jwt=jwt;this.current=current;this.audit=audit;}
-@PostMapping("/auth/register") @ResponseStatus(HttpStatus.CREATED) @Transactional public Views.UserView register(@Valid @RequestBody Requests.Register r){String email=r.email().trim().toLowerCase(Locale.ROOT);if(users.existsByEmail(email))throw new ApiException(HttpStatus.CONFLICT,"Email already registered");AppUser u=new AppUser();u.email=email;u.fullName=r.fullName();u.passwordHash=encoder.encode(r.password());users.save(u);audit.log(email,"REGISTER","New user");return Views.UserView.of(u);}
-@PostMapping("/auth/login") public Map<String,String> login(@Valid @RequestBody Requests.Login r){AppUser u=users.findByEmail(r.email().trim().toLowerCase(Locale.ROOT)).orElseThrow(()->new ApiException(HttpStatus.UNAUTHORIZED,"Invalid credentials"));if(!u.enabled||!encoder.matches(r.password(),u.passwordHash))throw new ApiException(HttpStatus.UNAUTHORIZED,"Invalid credentials");return Map.of("accessToken",jwt.create(u.email),"tokenType","Bearer");}
-@GetMapping("/users/me") public Views.UserView me(){return Views.UserView.of(current.get());}
-@PutMapping("/users/me") @Transactional public Views.UserView profile(@Valid @RequestBody Requests.Profile r){AppUser u=current.get();u.fullName=r.fullName();users.save(u);return Views.UserView.of(u);}
-@PutMapping("/users/me/password") @Transactional public Map<String,String> password(@Valid @RequestBody Requests.Password r){AppUser u=current.get();if(!encoder.matches(r.currentPassword(),u.passwordHash))throw new ApiException(HttpStatus.BAD_REQUEST,"Incorrect current password");u.passwordHash=encoder.encode(r.newPassword());users.save(u);audit.log(u.email,"PASSWORD_CHANGED","Password changed");return Map.of("message","Password updated");}
+
+import com.bankflow.dto.Requests;
+import com.bankflow.dto.Views;
+import com.bankflow.exception.ApiException;
+import com.bankflow.model.AppUser;
+import com.bankflow.repo.UserRepository;
+import com.bankflow.security.JwtService;
+import com.bankflow.service.CurrentUser;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.Locale;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api")
+public class AuthController {
+    private final UserRepository users;
+    private final PasswordEncoder encoder;
+    private final JwtService jwt;
+    private final CurrentUser current;
+
+    public AuthController(UserRepository users, PasswordEncoder encoder, JwtService jwt, CurrentUser current) {
+        this.users = users;
+        this.encoder = encoder;
+        this.jwt = jwt;
+        this.current = current;
+    }
+
+    @PostMapping("/auth/register")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Transactional
+    public Views.UserView register(@Valid @RequestBody Requests.Register req) {
+        String email = req.email().trim().toLowerCase(Locale.ROOT);
+        if (users.existsByEmail(email)) {
+            throw new ApiException(HttpStatus.CONFLICT, "Email already registered");
+        }
+        AppUser user = new AppUser();
+        user.email = email;
+        user.fullName = req.fullName();
+        user.passwordHash = encoder.encode(req.password());
+        users.save(user);
+        return Views.UserView.of(user);
+    }
+
+    @PostMapping("/auth/login")
+    public Map<String, String> login(@Valid @RequestBody Requests.Login req) {
+        AppUser user = users.findByEmail(req.email().trim().toLowerCase(Locale.ROOT))
+                .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "Invalid credentials"));
+        if (!encoder.matches(req.password(), user.passwordHash)) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
+        }
+        return Map.of("accessToken", jwt.create(user.email), "tokenType", "Bearer");
+    }
+
+    @GetMapping("/users/me")
+    public Views.UserView me() {
+        return Views.UserView.of(current.get());
+    }
 }

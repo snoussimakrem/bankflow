@@ -13,6 +13,7 @@ services:
       test: ["CMD-SHELL", "pg_isready -U bankflow -d bankflow"]
       interval: 5s
       retries: 10
+
   api:
     build: .
     depends_on:
@@ -22,8 +23,9 @@ services:
       DB_URL: jdbc:postgresql://db:5432/bankflow
       DB_USER: bankflow
       DB_PASSWORD: ${DB_PASSWORD:-bankflow_dev}
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_SECRET: ${JWT_SECRET:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm}
     ports:
-      - "8080:8080"
+      - "8086:8086"
+
 volumes:
   bankflow_pg:
